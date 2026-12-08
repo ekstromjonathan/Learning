@@ -1,0 +1,4 @@
+# Kopier til .dev.vars. Den filen skal ikke committes.
+# La OPENROUTER_API_KEY stå tom for øvingsmodus (ingen modellkall).
+BREJN_PASSWORD=""
+OPENROUTER_API_KEY=""
