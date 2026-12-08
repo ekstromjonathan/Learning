@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>Brejn</title>
+  <script src="/boot.js"></script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#innhold">Hopp til innhold</a>
+  <header class="top">
+    <button type="button" class="mark" id="home">Brejn<span class="visually-hidden">, til forsiden</span></button>
+    <div class="top-actions">
+      <button type="button" id="theme">Tema</button>
+      <button type="button" id="logout" hidden>Logg ut</button>
+    </div>
+  </header>
+  <main id="innhold" tabindex="-1"></main>
+  <p id="status" class="visually-hidden" aria-live="polite"></p>
+  <div id="alert" role="alert"></div>
+  <noscript>
+    <p class="noscript">Brejn trenger JavaScript for tavla og stemmen.</p>
+  </noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

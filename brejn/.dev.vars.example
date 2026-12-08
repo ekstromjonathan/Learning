@@ -1,0 +1,6 @@
+# Kopier til .dev.vars. Den filen skal ikke committes.
+# La OPENROUTER_API_KEY stå tom for øvingsmodus (ingen modellkall).
+# SESSION_SECRET: minst 32 byte, for eksempel `openssl rand -base64 32`
+BREJN_PASSWORD=""
+OPENROUTER_API_KEY=""
+SESSION_SECRET=""
