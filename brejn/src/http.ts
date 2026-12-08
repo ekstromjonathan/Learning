@@ -24,8 +24,28 @@ export function sameOrigin(request: Request): boolean {
 export async function readJson(request: Request, max = 8_000): Promise<unknown> {
   const declared = Number(request.headers.get("content-length") || 0);
   if (Number.isFinite(declared) && declared > max) throw new HttpError(413, "For langt.");
-  const text = await request.text();
-  if (text.length > max) throw new HttpError(413, "For langt.");
+  const reader = request.body?.getReader();
+  if (!reader) throw new HttpError(400, "Ugyldig forespørsel.");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw new HttpError(413, "For langt.");
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(body);
   try {
     return JSON.parse(text);
   } catch {

@@ -31,6 +31,20 @@
   // Navnene her er kilden til typer og til hva wrangler dev laster fra .dev.vars.
   // Verdiene settes med `wrangler secret put`, aldri i denne filen.
   "secrets": {
-    "required": ["BREJN_PASSWORD", "OPENROUTER_API_KEY"]
-  }
+    "required": ["BREJN_PASSWORD", "OPENROUTER_API_KEY", "SESSION_SECRET"]
+  },
+  // Workers Rate Limiting. Perioden kan bare være 10 eller 60 sekunder.
+  // Grensen gjelder per Cloudflare-lokasjon og er omtrentlig.
+  "ratelimits": [
+    {
+      "name": "LOGIN_RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 5, "period": 60 }
+    },
+    {
+      "name": "AI_RATE_LIMIT",
+      "namespace_id": "1002",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ]
 }

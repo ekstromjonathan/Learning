@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import { createSession, openJson, passwordsMatch, readSession, sealJson } from "../src/auth.ts";
+import { readJson } from "../src/http.ts";
 import { isLegalTopic, modelRoute, MODELS } from "../src/config.ts";
 import { GOLD } from "../src/gold.ts";
 import { mockLesson } from "../src/mock.ts";
@@ -89,6 +90,9 @@ describe("tavle", () => {
   });
 });
 
+const SECRET = "0123456789abcdef0123456789abcdef";
+const OTHER = "fedcba9876543210fedcba9876543210";
+
 describe("økt", () => {
   it("sammenligner passord uten å lekke lengde i svaret", async () => {
     assert.equal(await passwordsMatch("riktig-passord", "riktig-passord"), true);
@@ -96,20 +100,36 @@ describe("økt", () => {
     assert.equal(await passwordsMatch("riktig-passord-ekstra", "riktig-passord"), false);
   });
 
-  it("signerer og avviser en tuklet eller utgått økt", async () => {
-    const token = await createSession("hemmelig", 1_000);
-    assert.equal(await readSession(token, "hemmelig", 1_000 + 1000), true);
-    assert.equal(await readSession(token, "annen", 1_000 + 1000), false);
-    assert.equal(await readSession(`${token}x`, "hemmelig", 1_000), false);
-    assert.equal(await readSession(token, "hemmelig", 1_000 + 9 * 60 * 60 * 1000), false);
+  it("signerer med sesjonsnøkkelen, ikke med et kort passord", async () => {
+    const token = await createSession(SECRET, 1_000);
+    assert.equal(await readSession(token, SECRET, 1_000 + 1000), true);
+    assert.equal(await readSession(token, OTHER, 1_000 + 1000), false);
+    assert.equal(await readSession(`${token}x`, SECRET, 1_000), false);
+    assert.equal(await readSession(token, SECRET, 1_000 + 9 * 60 * 60 * 1000), false);
+    await assert.rejects(() => createSession("kort"));
   });
 
   it("legger fasiten i en blob klienten ikke kan lese", async () => {
-    const sealed = await sealJson("hemmelig", { answer: 1, why: "Fordi." });
+    const sealed = await sealJson(SECRET, { answer: 1, why: "Fordi." });
     assert.equal(sealed.includes("Fordi"), false);
-    const opened = await openJson<{ answer: number; why: string }>("hemmelig", sealed);
+    const opened = await openJson<{ answer: number; why: string }>(SECRET, sealed);
     assert.deepEqual(opened, { answer: 1, why: "Fordi." });
-    assert.equal(await openJson("feil", sealed), null);
+    assert.equal(await openJson(OTHER, sealed), null);
+  });
+
+  it("stopper en for lang body mens den leses", async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`{"password":"${"x".repeat(5000)}"}`));
+        controller.close();
+      },
+    });
+    const request = new Request("http://127.0.0.1/api/login", {
+      method: "POST",
+      body,
+      duplex: "half",
+    } as RequestInit);
+    await assert.rejects(() => readJson(request, 100), (error: { status?: number }) => error.status === 413);
   });
 });
 

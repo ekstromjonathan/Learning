@@ -3,6 +3,12 @@ import { SESSION_MS } from "./config.ts";
 
 const enc = new TextEncoder();
 
+export const COOKIE_NAME = "__Host-brejn_session";
+
+export function sessionSecretOk(secret: string): boolean {
+  return enc.encode(secret).byteLength >= 32;
+}
+
 export function bytesToB64url(bytes: Uint8Array): string {
   let bin = "";
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
@@ -38,14 +44,15 @@ export async function passwordsMatch(given: string, expected: string): Promise<b
 }
 
 async function hmacKey(secret: string): Promise<CryptoKey> {
-  const raw = await sha256(`brejn.session.v1.${secret}`);
+  if (!sessionSecretOk(secret)) throw new Error("session secret");
+  const raw = await sha256(`brejn.hmac.v1.${secret}`);
   return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
     "verify",
   ]);
 }
 
-export async function createSession(password: string, now = Date.now()): Promise<string> {
+export async function createSession(secret: string, now = Date.now()): Promise<string> {
   const payload = bytesToB64url(
     enc.encode(
       JSON.stringify({
@@ -55,12 +62,12 @@ export async function createSession(password: string, now = Date.now()): Promise
       }),
     ),
   );
-  const key = await hmacKey(password);
+  const key = await hmacKey(secret);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(payload)));
   return `${payload}.${bytesToB64url(sig)}`;
 }
 
-export async function readSession(token: string, password: string, now = Date.now()): Promise<boolean> {
+export async function readSession(token: string, secret: string, now = Date.now()): Promise<boolean> {
   const parts = token.split(".");
   if (parts.length !== 2) return false;
   const payload = parts[0]!;
@@ -72,7 +79,7 @@ export async function readSession(token: string, password: string, now = Date.no
   } catch {
     return false;
   }
-  const key = await hmacKey(password);
+  const key = await hmacKey(secret);
   const ok = await crypto.subtle.verify("HMAC", key, sig, enc.encode(payload));
   if (!ok) return false;
   try {
@@ -84,7 +91,8 @@ export async function readSession(token: string, password: string, now = Date.no
 }
 
 async function aesKey(secret: string): Promise<CryptoKey> {
-  const raw = await sha256(`brejn.seal.v1.${secret}`);
+  if (!sessionSecretOk(secret)) throw new Error("session secret");
+  const raw = await sha256(`brejn.aes.v1.${secret}`);
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
@@ -121,14 +129,13 @@ export function readCookie(header: string | null, name: string): string | null {
   return null;
 }
 
-export function sessionCookie(token: string, secure: boolean, maxAge = SESSION_MS / 1000): string {
-  const bits = [
-    `brejn_session=${token}`,
+export function sessionCookie(token: string, maxAge = SESSION_MS / 1000): string {
+  return [
+    `${COOKIE_NAME}=${token}`,
     "HttpOnly",
     "SameSite=Lax",
+    "Secure",
     "Path=/",
     `Max-Age=${maxAge}`,
-  ];
-  if (secure) bits.push("Secure");
-  return bits.join("; ");
+  ].join("; ");
 }

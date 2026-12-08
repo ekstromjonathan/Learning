@@ -12,13 +12,13 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Sett `BREJN_PASSWORD` i `.dev.vars`. La `OPENROUTER_API_KEY` stå tom for **øvingsmodus**: de tre testtemaene kommer fra ferdige tavler, og ingen modell eller TTS blir kalt.
+Sett `BREJN_PASSWORD` og `SESSION_SECRET` i `.dev.vars`. Nøkkelen skal være minst 32 byte, for eksempel `openssl rand -base64 32`. La `OPENROUTER_API_KEY` stå tom for **øvingsmodus**: de tre testtemaene kommer fra ferdige tavler, og ingen modell eller TTS blir kalt.
 
 ```sh
 npm run dev
 ```
 
-Åpne http://localhost:8787 og lås opp med passordet fra `.dev.vars`.
+Åpne http://localhost:8787 eller http://127.0.0.1:8787 og lås opp med passordet. Cookien er `__Host-brejn_session` med `Secure`, så den virker på localhost. Et vanlig http-vertsnavn som ikke er localhost får den ikke med seg.
 
 Øvingsmodus dekker:
 
@@ -76,9 +76,14 @@ Ikke legg nøkler i repo, klient, logger eller PR. Lokalt ligger de i `.dev.vars
 ```sh
 npx wrangler secret put BREJN_PASSWORD
 npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler secret put SESSION_SECRET
 ```
 
-`wrangler.jsonc` lister begge som `secrets.required`, så deploy stopper hvis en av dem mangler på Workeren. Tom API-nøkkel lokalt er øvingsmodus. For å deploye uten modellkall: sett en hvilken som helst ikke-tom `OPENROUTER_API_KEY` og `BREJN_FORCE_MOCK` til `"true"`.
+`SESSION_SECRET` signerer økt-cookien og quiz-blobben. Den er ikke avledet av passordet. Bytt den, så blir gamle økter ugyldige.
+
+Innlogging er begrenset til 5 forsøk per minutt per `CF-Connecting-IP`. Tavle, quiz og stemme er begrenset til 20 per minutt. Bindingen er Workers Rate Limiting (`LOGIN_RATE_LIMIT` og `AI_RATE_LIMIT`). Grensen er per Cloudflare-lokasjon og omtrentlig. Over grensen svarer API-et 429.
+
+`wrangler.jsonc` lister alle tre som `secrets.required`, så deploy stopper hvis en mangler på Workeren. Tom API-nøkkel lokalt er øvingsmodus. For å deploye uten modellkall: sett en ikke-tom `OPENROUTER_API_KEY` og `BREJN_FORCE_MOCK` til `"true"`.
 
 Passordet sjekkes i Workeren (SHA-256 og sammenligning med fast tid). Gyldig innlogging setter en HttpOnly-cookie signert med HMAC, gyldig i 8 timer. Uten cookie svarer `/api/lesson`, `/api/quiz`, `/api/speak` og `/api/quiz/grade` 401 før noe kall går ut.
 

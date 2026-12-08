@@ -1,4 +1,13 @@
-import { createSession, openJson, passwordsMatch, readCookie, readSession, sessionCookie } from "./auth.ts";
+import {
+  COOKIE_NAME,
+  createSession,
+  openJson,
+  passwordsMatch,
+  readCookie,
+  readSession,
+  sessionCookie,
+  sessionSecretOk,
+} from "./auth.ts";
 import { hasSecret } from "./config.ts";
 import { HttpError, json, readJson, sameOrigin, upstreamMessage } from "./http.ts";
 import { buildLesson, readFocus } from "./lesson.ts";
@@ -6,14 +15,8 @@ import { UpstreamError } from "./openrouter.ts";
 import { buildQuiz } from "./quiz.ts";
 import { synthesize } from "./tts.ts";
 
-const COOKIE = "brejn_session";
-
-function secureCookie(request: Request): boolean {
-  return new URL(request.url).protocol === "https:";
-}
-
 function cookieToken(request: Request): string | null {
-  const raw = readCookie(request.headers.get("cookie"), COOKIE);
+  const raw = readCookie(request.headers.get("cookie"), COOKIE_NAME);
   if (!raw) return null;
   try {
     return decodeURIComponent(raw);
@@ -22,15 +25,35 @@ function cookieToken(request: Request): string | null {
   }
 }
 
-async function hasSession(request: Request, env: Env): Promise<boolean> {
-  if (!hasSecret(env.BREJN_PASSWORD)) return false;
-  const token = cookieToken(request);
-  if (!token) return false;
-  return readSession(token, env.BREJN_PASSWORD);
+function clientKey(request: Request): string {
+  const ip = request.headers.get("CF-Connecting-IP");
+  return ip && ip.length <= 64 ? ip : "local";
 }
 
-function requirePassword(env: Env): void {
+async function withinLimit(limiter: RateLimit, key: string): Promise<boolean> {
+  try {
+    const { success } = await limiter.limit({ key });
+    return success;
+  } catch (error) {
+    console.error(JSON.stringify({ message: "rate limit failed", error: error instanceof Error ? error.name : "unknown" }));
+    return false;
+  }
+}
+
+function tooMany(): Response {
+  return json({ error: "For mange forsøk. Vent et minutt." }, 429, { "retry-after": "60" });
+}
+
+function requireSecrets(env: Env): { password: string; sessionSecret: string } {
   if (!hasSecret(env.BREJN_PASSWORD)) throw new HttpError(503, "Passord er ikke satt opp.");
+  if (!sessionSecretOk(env.SESSION_SECRET)) throw new HttpError(503, "Sesjonsnøkkel er ikke satt opp.");
+  return { password: env.BREJN_PASSWORD, sessionSecret: env.SESSION_SECRET };
+}
+
+async function hasSession(request: Request, sessionSecret: string): Promise<boolean> {
+  const token = cookieToken(request);
+  if (!token) return false;
+  return readSession(token, sessionSecret);
 }
 
 function assertMutation(request: Request): void {
@@ -62,26 +85,25 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
     if (request.method === "POST" && url.pathname === "/api/login") {
       assertMutation(request);
-      requirePassword(env);
+      const { password: expected, sessionSecret } = requireSecrets(env);
+      if (!(await withinLimit(env.LOGIN_RATE_LIMIT, clientKey(request)))) return tooMany();
       const body = record(await readJson(request));
       const password = typeof body.password === "string" ? body.password : "";
       if (password.length < 1 || password.length > 200) throw new HttpError(400, "Skriv passordet.");
-      const ok = await passwordsMatch(password, env.BREJN_PASSWORD);
+      const ok = await passwordsMatch(password, expected);
       if (!ok) return json({ error: "Feil passord." }, 401);
-      const token = await createSession(env.BREJN_PASSWORD);
-      return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, secureCookie(request)) });
+      const token = await createSession(sessionSecret);
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie(token) });
     }
 
     if (request.method === "POST" && url.pathname === "/api/logout") {
       assertMutation(request);
-      return json({ ok: true }, 200, {
-        "set-cookie": sessionCookie("", secureCookie(request), 0),
-      });
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
     }
 
     if (request.method === "GET" && url.pathname === "/api/me") {
-      requirePassword(env);
-      if (!(await hasSession(request, env))) return json({ error: "Du må låse opp først." }, 401);
+      const { sessionSecret } = requireSecrets(env);
+      if (!(await hasSession(request, sessionSecret))) return json({ error: "Du må låse opp først." }, 401);
       return json({ ok: true, mode: forceMock(env) ? "mock" : "live" });
     }
 
@@ -94,8 +116,11 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     if (request.method !== "POST") throw new HttpError(405, "Metode ikke støttet.");
 
     assertMutation(request);
-    requirePassword(env);
-    if (!(await hasSession(request, env))) return json({ error: "Du må låse opp først." }, 401);
+    const { sessionSecret } = requireSecrets(env);
+    if (!(await hasSession(request, sessionSecret))) return json({ error: "Du må låse opp først." }, 401);
+
+    const limited = url.pathname === "/api/lesson" || url.pathname === "/api/quiz" || url.pathname === "/api/speak";
+    if (limited && !(await withinLimit(env.AI_RATE_LIMIT, clientKey(request)))) return tooMany();
 
     const mock = forceMock(env);
     console.log(JSON.stringify({ message: "ai", path: url.pathname, mode: mock ? "mock" : "live" }));
@@ -129,13 +154,15 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       const topic = typeof body.topic === "string" ? body.topic : "";
       if (topic.trim().length < 2) throw new HttpError(400, "Mangler tema.");
       const seen = Array.isArray(body.seen) ? body.seen.filter((item): item is string => typeof item === "string") : [];
+      const spoken = Array.isArray(body.spoken) ? body.spoken.filter((item): item is string => typeof item === "string") : [];
       try {
         const quiz = await buildQuiz({
           topic,
           seen,
+          spoken,
           apiKey: env.OPENROUTER_API_KEY,
           forceMock: mock,
-          password: env.BREJN_PASSWORD,
+          sessionSecret,
           referer: url.origin,
         });
         return json(quiz);
@@ -154,7 +181,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       const choice = Number(body.choice);
       if (!seal || seal.length > 4_000) throw new HttpError(400, "Ugyldig svar.");
       if (!Number.isInteger(choice) || choice < 0 || choice > 2) throw new HttpError(400, "Ugyldig svar.");
-      const opened = await openJson<{ answer?: number; why?: string }>(env.BREJN_PASSWORD, seal);
+      const opened = await openJson<{ answer?: number; why?: string }>(sessionSecret, seal);
       if (!opened || !Number.isInteger(opened.answer) || typeof opened.why !== "string") {
         throw new HttpError(400, "Ugyldig svar.");
       }

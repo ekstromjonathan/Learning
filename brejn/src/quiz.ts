@@ -76,17 +76,23 @@ export async function buildQuiz(options: {
   seen: string[];
   apiKey: string | undefined;
   forceMock: boolean;
-  password: string;
+  sessionSecret: string;
+  spoken: string[];
   referer: string;
 }): Promise<QuizResult> {
   const topic = clean(options.topic, 200);
   const mock = !hasSecret(options.apiKey) || options.forceMock;
   if (mock) {
-    return publish(options.password, mockQuiz(topic), "mock", null);
+    return publish(options.sessionSecret, mockQuiz(topic), "mock", null);
   }
 
   const seen = options.seen.map((item) => clean(item, 80)).filter(Boolean).slice(0, 20);
-  const user = `Tema: ${topic}\nDet eleven har sett: ${seen.join(", ") || topic}`;
+  const spoken = options.spoken.map((line) => clean(line, 220)).filter(Boolean).slice(0, 12);
+  const user = [
+    `Tema: ${topic}`,
+    `Det som ble sagt: ${spoken.join(" ") || topic}`,
+    `Det eleven har sett: ${seen.join(", ") || topic}`,
+  ].join("\n");
   const result = await chatJson({
     apiKey: options.apiKey!.trim(),
     model: MODELS.hydrogen,
@@ -102,6 +108,6 @@ export async function buildQuiz(options: {
   });
 
   const quiz = coerceQuiz(result.json);
-  if (!quiz) return publish(options.password, mockQuiz(topic), "live", result.model);
-  return publish(options.password, quiz, "live", result.model);
+  if (!quiz) return publish(options.sessionSecret, mockQuiz(topic), "live", result.model);
+  return publish(options.sessionSecret, quiz, "live", result.model);
 }

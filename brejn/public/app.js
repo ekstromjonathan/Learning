@@ -29,6 +29,8 @@ let playGen = 0;
 let paused = false;
 let resumeResolve = null;
 let audio = null;
+let audioUnlocked = false;
+const speechCache = new Map();
 
 function systemDark() {
   return matchMedia("(prefers-color-scheme: dark)").matches;
@@ -42,8 +44,8 @@ function renderedScheme() {
 function applyScheme(content) {
   meta.content = content;
   try {
-    if (content === "light dark") localStorage.removeItem("color-scheme");
-    else localStorage.setItem("color-scheme", content);
+    if (content === "light" || content === "dark") localStorage.setItem("color-scheme", content);
+    else localStorage.removeItem("color-scheme");
   } catch {
     /* Privat modus. Valget gjelder til siden lukkes. */
   }
@@ -53,9 +55,7 @@ function applyScheme(content) {
 }
 
 themeButton.addEventListener("click", () => {
-  const target = renderedScheme() === "dark" ? "light" : "dark";
-  const system = systemDark() ? "dark" : "light";
-  applyScheme(target === system ? "light dark" : target);
+  applyScheme(renderedScheme() === "dark" ? "light" : "dark");
 });
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -201,15 +201,14 @@ function showGate() {
   });
 }
 
-function showHome() {
+function showHome(notice = "") {
   halt();
   state.stack = [];
   state.seen = [];
   state.topic = "";
   logoutButton.hidden = false;
   document.title = "Brejn";
-  showError("");
-  transition(() => {
+  const ready = transition(() => {
     main.replaceChildren();
     const screen = document.createElement("div");
     screen.className = "screen";
@@ -259,10 +258,27 @@ function showHome() {
     mode.textContent = state.mode === "mock" ? "Øvingsmodus. Ingen modell blir kalt." : "Live. Læreren bruker modellen.";
     screen.append(h, lead, form, ideas, mode);
     main.append(screen);
+    showError(notice);
   });
+  void ready;
+}
+
+function unlockAudio() {
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  const ctx = new Ctx();
+  const buffer = ctx.createBuffer(1, 1, 22050);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  source.start();
+  ctx.resume().catch(() => {});
 }
 
 async function startTopic(topic) {
+  unlockAudio();
   const clean = topic.trim();
   if (clean.length < 2) return;
   showError("");
@@ -278,8 +294,7 @@ async function startTopic(topic) {
     showLesson(lesson, true);
   } catch (error) {
     if (error.status === 401) return showGate();
-    showError(error.message);
-    showHome();
+    showHome(error.message);
   }
 }
 
@@ -295,11 +310,10 @@ function loading(label) {
   return screen;
 }
 
-async function showLesson(lesson, autoplay) {
+async function showLesson(lesson, autoplay, notice = "") {
   halt();
   const gen = playGen;
   document.title = `${lesson.scene.title} · Brejn`;
-  showError("");
   const screen = document.createElement("div");
   screen.className = "lesson";
   if (state.stack.length > 1) {
@@ -325,6 +339,7 @@ async function showLesson(lesson, autoplay) {
   host.className = "board-host";
   const caption = document.createElement("p");
   caption.className = "caption";
+  caption.setAttribute("aria-live", "polite");
   const tools = document.createElement("div");
   tools.className = "toolbar";
   const pause = button("Pause", "ghost", () => {
@@ -340,7 +355,10 @@ async function showLesson(lesson, autoplay) {
       resumeResolve = null;
     }
   });
-  const replay = button("Spill av igjen", "ghost", () => showLesson(lesson, true));
+  const replay = button("Spill av igjen", "ghost", () => {
+    unlockAudio();
+    showLesson(lesson, true);
+  });
   replay.hidden = true;
   const quiz = button("Til quizen", "primary", () => startQuiz());
   quiz.hidden = true;
@@ -365,6 +383,7 @@ async function showLesson(lesson, autoplay) {
   await transition(() => {
     main.replaceChildren(screen);
     board = createBoard(host, lesson.scene, lesson.presentation, (item) => dive(item));
+    showError(notice);
   });
   if (gen !== playGen) return;
 
@@ -380,15 +399,43 @@ async function showLesson(lesson, autoplay) {
   playThrough(lesson, gen, { caption, progress, pause, replay, quiz, hint });
 }
 
+function requestSpeech(text) {
+  const cached = speechCache.get(text);
+  if (cached) return cached;
+  const job = fetch("/api/speak", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json", "x-brejn": "1" },
+    body: JSON.stringify({ text }),
+  })
+    .then(async (response) => {
+      const type = response.headers.get("content-type") || "";
+      if (response.ok && type.startsWith("audio/")) return { kind: "audio", blob: await response.blob() };
+      if (!response.ok) speechCache.delete(text);
+      return { kind: "browser" };
+    })
+    .catch(() => {
+      speechCache.delete(text);
+      return { kind: "browser" };
+    });
+  speechCache.set(text, job);
+  if (speechCache.size > 24) speechCache.delete(speechCache.keys().next().value);
+  return job;
+}
+
 async function playThrough(lesson, gen, ui) {
   const spoken = lesson.scene.spoken;
+  let upcoming = spoken[0] ? requestSpeech(spoken[0]) : null;
   for (let i = 0; i < spoken.length; i++) {
     if (gen !== playGen) return;
     const ids = lesson.scene.steps.filter((step) => step.sentence === i).flatMap((step) => step.reveal);
     board?.reveal(ids);
     ui.caption.textContent = spoken[i];
     ui.progress.value = i + 1;
-    await speakLine(spoken[i], gen);
+    const clip = await upcoming;
+    if (gen !== playGen) return;
+    if (spoken[i + 1]) upcoming = requestSpeech(spoken[i + 1]);
+    await playClip(clip, spoken[i], gen);
     if (gen !== playGen) return;
   }
   ui.pause.hidden = true;
@@ -398,27 +445,10 @@ async function playThrough(lesson, gen, ui) {
   say("Tavla er ferdig. Du kan klikke et ord, eller gå til quizen.");
 }
 
-async function speakLine(text, gen) {
+async function playClip(clip, text, gen) {
   const started = performance.now();
   let spoke = false;
-  try {
-    const response = await fetch("/api/speak", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-brejn": "1" },
-      body: JSON.stringify({ text }),
-    });
-    if (gen !== playGen) return;
-    const type = response.headers.get("content-type") || "";
-    if (response.ok && type.startsWith("audio/")) {
-      const blob = await response.blob();
-      if (gen !== playGen) return;
-      await playBlob(blob, gen);
-      spoke = true;
-    }
-  } catch {
-    spoke = false;
-  }
+  if (clip?.kind === "audio") spoke = await playBlob(clip.blob, gen);
   if (!spoke && gen === playGen) {
     const statusName = await utterance(text, gen);
     spoke = statusName === "end" || statusName === "timeout";
@@ -467,15 +497,18 @@ function playBlob(blob, gen) {
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
     audio = player;
-    const finish = () => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
       URL.revokeObjectURL(url);
       if (audio === player) audio = null;
-      resolve();
+      resolve(ok && gen === playGen);
     };
-    player.onended = finish;
-    player.onerror = finish;
-    player.play().catch(finish);
-    if (gen !== playGen) finish();
+    player.onended = () => finish(true);
+    player.onerror = () => finish(false);
+    player.play().catch(() => finish(false));
+    if (gen !== playGen) finish(false);
   });
 }
 
@@ -561,16 +594,16 @@ async function startQuiz() {
   showError("");
   main.replaceChildren(loading("Læreren lager quizen"));
   try {
-    const quiz = await api("/api/quiz", { topic: state.topic, seen: state.seen });
+    const spoken = state.stack.flatMap((item) => item.scene.spoken);
+    const quiz = await api("/api/quiz", { topic: state.topic, seen: state.seen, spoken });
     state.points = 0;
     state.streak = 0;
     state.best = 0;
     showQuestion(quiz, 0);
   } catch (error) {
     if (error.status === 401) return showGate();
-    showError(error.message);
-    if (state.stack[0]) showLesson(state.stack.at(-1), false);
-    else showHome();
+    if (state.stack[0]) showLesson(state.stack.at(-1), false, error.message);
+    else showHome(error.message);
   }
 }
 
@@ -671,10 +704,6 @@ logoutButton.addEventListener("click", async () => {
 });
 
 applyScheme(meta.content || "light dark");
-
-if (window.speechSynthesis) {
-  window.speechSynthesis.onvoiceschanged = () => {};
-}
 
 api("/api/me")
   .then((me) => {
